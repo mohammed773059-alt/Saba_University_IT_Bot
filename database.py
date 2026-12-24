@@ -2,15 +2,18 @@ import sqlite3
 
 DB_NAME = "library.db"
 
+
 def get_connection():
-    conn = sqlite3.connect(DB_NAME)
+    conn = sqlite3.connect(DB_NAME, check_same_thread=False, timeout=15)
     conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA foreign_keys = ON")
     return conn
+
 
 def init_db():
     conn = get_connection()
     cursor = conn.cursor()
-    
+
     # جدول المواد الدراسية
     cursor.execute('''
         CREATE TABLE IF NOT EXISTS subjects (
@@ -19,7 +22,7 @@ def init_db():
             semester INTEGER NOT NULL
         )
     ''')
-    
+
     # جدول المحاضرات
     cursor.execute('''
         CREATE TABLE IF NOT EXISTS lectures (
@@ -29,7 +32,7 @@ def init_db():
             FOREIGN KEY (subject_id) REFERENCES subjects (id) ON DELETE CASCADE
         )
     ''')
-    
+
     # جدول محتويات المادة أو المحاضرة أو الملحقات
     cursor.execute('''
         CREATE TABLE IF NOT EXISTS contents (
@@ -46,7 +49,7 @@ def init_db():
             FOREIGN KEY (lecture_id) REFERENCES lectures (id) ON DELETE CASCADE
         )
     ''')
-    
+
     # جدول الأسئلة
     cursor.execute('''
         CREATE TABLE IF NOT EXISTS questions (
@@ -58,7 +61,7 @@ def init_db():
             created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
         )
     ''')
-    
+
     # جدول التذكيرات
     cursor.execute('''
         CREATE TABLE IF NOT EXISTS reminders (
@@ -69,7 +72,7 @@ def init_db():
             status TEXT DEFAULT 'نشط'
         )
     ''')
-    
+
     # جدول الجدول الدراسي
     cursor.execute('''
         CREATE TABLE IF NOT EXISTS schedule (
@@ -79,21 +82,36 @@ def init_db():
             text_content TEXT
         )
     ''')
-    
+
     conn.commit()
     conn.close()
     seed_default_subjects()
+
 
 def seed_default_subjects():
     conn = get_connection()
     cursor = conn.cursor()
     cursor.execute("SELECT COUNT(*) FROM subjects")
     if cursor.fetchone()[0] == 0:
-        sem1 = ["مهارة اللغة العربية 101", "مهارة اللغة الإنجليزية 101", "التفاضل والتكامل", "فيزياء عامة للحوسبة", "مقدمة في الحوسبة", "مهارات الحاسوب"]
+        sem1 = [
+            "مهارة اللغة العربية 101",
+            "مهارة اللغة الإنجليزية 101",
+            "التفاضل والتكامل",
+            "فيزياء عامة للحوسبة",
+            "مقدمة في الحوسبة",
+            "مهارات الحاسوب",
+        ]
         for s in sem1:
             cursor.execute("INSERT INTO subjects (name, semester) VALUES (?, 1)", (s,))
-            
-        sem2 = ["مهارة اللغة العربية 102", "مهارة اللغة الإنجليزية 102", "البرمجة وحل المسائل", "الرياضيات المتقطعة", "المنطق الرقمي وتنظيم الحاسوب", "مهارات عامة"]
+
+        sem2 = [
+            "مهارة اللغة العربية 102",
+            "مهارة اللغة الإنجليزية 102",
+            "البرمجة وحل المسائل",
+            "الرياضيات المتقطعة",
+            "المنطق الرقمي وتنظيم الحاسوب",
+            "مهارات عامة",
+        ]
         for s in sem2:
             cursor.execute("INSERT INTO subjects (name, semester) VALUES (?, 2)", (s,))
         conn.commit()
