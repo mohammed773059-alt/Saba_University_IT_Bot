@@ -1176,223 +1176,65 @@ def handle_callback(c):
             try: bot.answer_callback_query(c.id)
             except Exception: pass
 # --- الجزء 14 (الأخير) ---
-def start_cmd(m):
-    register_user(m.from_user)
-    if check_blocked_or_maint(m.chat.id, m.from_user.id): return
-    log_activity(m.from_user, "دخول البوت", "/start")
-    send_home(m.chat.id)
+from concurrent.futures import ThreadPoolExecutor as _Pool
+from flask import request as _req
+from telebot.types import Update as _TgUpdate
+import hashlib as _hashlib
 
-def handle_admin_access(m):
-    register_user(m.from_user)
-    send_admin_home(m.chat.id) if is_admin(m.from_user.id) else bot.send_message(m.chat.id, "⚠️ هذه القائمة للإدارة فقط.")
-
-def handle_admin_menu_btn(m, txt):
-    cid, uid = m.chat.id, m.from_user.id
-    user_states[cid] = "admin_menu"; user_data.pop(cid, None)
-    if txt == "📂 إدارة المحتوى": return show_admin_content_menu(cid)
-    if txt == "📚 إدارة المواد": return show_manage_subjects(cid)
-    if txt == "📅 الجدول والاختبارات": return show_admin_sched_menu(cid)
-    if txt == "📢 التذكيرات والأسئلة": return show_admin_comm_menu(cid)
-    if txt == "📊 الإحصائيات والنشاط": return show_admin_stats(cid)
-    if txt == "⚙️ إعدادات النظام": return show_system_settings(cid, uid)
-
-def handle_home_menu_btn(m, txt):
-    cid, uid = m.chat.id, m.from_user.id
-    user_states.pop(cid, None); user_data.pop(cid, None)
-    if txt == "📚 المواد التعليمية": return show_subjects_for_user(cid, uid, attachments_only=False)
-    if txt == "📎 الملحقات": return show_subjects_for_user(cid, uid, attachments_only=True)
-    if txt == "✨ أدوات الطالب": return show_student_tools(cid)
-    if txt == "💬 الأسئلة والتواصل": return show_student_contact(cid)
-    if txt == "📅 الجدول الدراسي":
-        log_activity(m.from_user, "عرض", "الجدول الدراسي")
-        row = q_one("SELECT * FROM settings WHERE key = 'schedule'")
-        if not row: return bot.send_message(cid, "📅 لم يتم رفع الجدول الدراسي بعد.")
-        return send_stored_item(cid, row["content_type"], row["file_id"], row["text_content"], caption="📅 الجدول الدراسي — قسم IT (موازي)")
-    if txt == "🔔 التذكيرات":
-        rows = q_all("SELECT * FROM reminders ORDER BY id DESC LIMIT 10")
-        if not rows: return bot.send_message(cid, "🔔 لا توجد تذكيرات حالياً.")
-        return bot.send_message(cid, "\n".join(["🔔 آخر التذكيرات:\n"] + [f"📌 {r['reminder']}\n🕒 {r['date_str']}\n━━━━━━━━━━━━" for r in rows]))
-    if txt == "👨‍💻 مطور البوت":
-        return bot.send_message(cid, "👨‍💻 مطور البوت:\nم/ محمد الظاهر\n\n🎓 جامعة إقليم سبأ — كلية تكنولوجيا المعلومات\n💻 قسم تكنولوجيا المعلومات (IT) — المستوى الأول (موازي)")
-
-def handle_states_1(m, st, txt):
-    cid, uid = m.chat.id, m.from_user.id
-    if st == "search_lib":
-        if not txt: return bot.send_message(cid, "⚠️ اكتب كلمة للبحث.", reply_markup=CANCEL_KB) or True
-        user_states.pop(cid, None); do_search(cid, m.from_user, txt); return True
-    if st == "ask_q":
-        if not txt: return bot.send_message(cid, "⚠️ اكتب سؤالك كنص.", reply_markup=CANCEL_KB) or True
-        un = f"@{m.from_user.username}" if m.from_user.username else (m.from_user.first_name or str(uid))
-        qid = q_insert("INSERT INTO questions (user_id, username, question) VALUES (?, ?, ?)", (uid, un, txt))
-        log_activity(m.from_user, "طرح سؤال", f"سؤال #{qid}"); user_states.pop(cid, None)
-        bot.send_message(cid, f"✅ تم استلام سؤالك (#{qid}).", reply_markup=kb(HOME_ITEMS))
-        if ADMIN_ID:
-            try: bot.send_message(ADMIN_ID, f"📩 سؤال جديد (#{qid}) من {un}:\n\n{txt}", reply_markup=InlineKeyboardMarkup().add(InlineKeyboardButton(f"💬 الرد على #{qid}", callback_data=f"replyq_{qid}")))
-            except Exception: pass
-        return True
-    if st.startswith("replying_q_") and is_admin(uid):
-        if not txt: return bot.send_message(cid, "⚠️ أرسل الرد كنص.", reply_markup=CANCEL_KB) or True
-        qid = int(st.replace("replying_q_", "")); row = q_one("SELECT user_id, question FROM questions WHERE id = ?", (qid,))
-        if row:
-            q_exec("UPDATE questions SET answer = ?, status = 'تم الرد' WHERE id = ?", (txt, qid))
-            try: bot.send_message(row["user_id"], f"📩 تم الرد على سؤالك (#{qid}):\n\n❓ {row['question']}\n💬 الإجابة:\n{txt}")
-            except Exception: pass
-        user_states[cid] = "admin_menu"; bot.send_message(cid, f"✅ تم إرسال الرد للسؤال #{qid}.", reply_markup=kb(ADMIN_ITEMS)); return True
-    if st == "contrib_title":
-        if not txt: return bot.send_message(cid, "⚠️ اكتب العنوان.", reply_markup=CANCEL_KB) or True
-        user_data.setdefault(cid, {})["title"] = txt; user_states[cid] = "contrib_file"
-        bot.send_message(cid, "📎 أرسل الآن ملف الملخص (PDF، صورة، فيديو، أو نص):", reply_markup=CANCEL_KB); return True
-    if st == "contrib_file":
-        ct, fid, tc = extract_media(m)
-        if not ct: return bot.send_message(cid, "⚠️ نوع غير مدعوم.", reply_markup=CANCEL_KB) or True
-        d = user_data.get(cid, {}); fn = " ".join(filter(None, [m.from_user.first_name, m.from_user.last_name])).strip() or "طالب"
-        un = f"@{m.from_user.username}" if m.from_user.username else ""
-        rid = q_insert("INSERT INTO contributions (user_id, full_name, username, semester, subject, category, title, content_type, file_id, text_content, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", (uid, fn, un, d.get("semester", ""), d.get("subject", ""), d.get("category", ""), d.get("title", "ملخص"), ct, fid, tc, now_str()))
-        log_activity(m.from_user, "إرسال مساهمة", d.get("title", "")); user_states.pop(cid, None); user_data.pop(cid, None)
-        bot.send_message(cid, "✅ تم استلام مساهمتك بنجاح! ستظهر فور مراجعتها.", reply_markup=kb(HOME_ITEMS))
-        if ADMIN_ID:
-            try: bot.send_message(ADMIN_ID, f"📥 مساهمة جديدة (#{rid}) من {fn}.\nراجعها من (📂 إدارة المحتوى ➔ 📥 مساهمات الطلاب).")
-            except Exception: pass
-        return True
-    if st == "admin_add_doc" and is_admin(uid):
-        if not txt: return bot.send_message(cid, "⚠️ اكتب اسم الدكتور.", reply_markup=CANCEL_KB) or True
-        user_data.setdefault(cid, {})["doctor"] = txt; user_states[cid] = "admin_add_title"
-        bot.send_message(cid, "📖 اكتب عنوان المحاضرة أو الملف:", reply_markup=CANCEL_KB); return True
-    if st == "admin_add_title" and is_admin(uid):
-        if not txt: return bot.send_message(cid, "⚠️ اكتب العنوان.", reply_markup=CANCEL_KB) or True
-        user_data.setdefault(cid, {})["title"] = txt; user_states[cid] = "admin_add_notes"
-        bot.send_message(cid, "📝 اكتب ملاحظات (أو: لا يوجد):", reply_markup=CANCEL_KB); return True
-    if st == "admin_add_notes" and is_admin(uid):
-        if not txt: return bot.send_message(cid, "⚠️ اكتب الملاحظات.", reply_markup=CANCEL_KB) or True
-        user_data.setdefault(cid, {})["notes"] = txt; user_data[cid]["files"] = []; user_states[cid] = "admin_add_files"
-        bot.send_message(cid, "📦 أرسل ملفاً واحداً أو عدة ملفات متتالية، ثم اضغط (✅ حفظ وإنهاء الرفع):", reply_markup=BULK_KB); return True
-    if st == "admin_add_files" and is_admin(uid):
-        d = user_data.get(cid, {})
-        if txt == DONE_UPLOAD_BTN:
-            files = d.get("files", [])
-            if not files: return bot.send_message(cid, "⚠️ أرسل ملفاً واحداً على الأقل.", reply_markup=BULK_KB) or True
-            first_id = 0
-            for ct, fid, tc in files:
-                nid = q_insert("INSERT INTO content (semester, subject, category, doctor, title, notes, content_type, file_id, text_content, added_by, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", (d.get("semester", ""), d.get("subject", ""), d.get("category", ""), d.get("doctor", "لا يوجد"), d.get("title", "بدون عنوان"), d.get("notes", "لا يوجد"), ct, fid, tc, str(uid), now_str()))
-                if not first_id: first_id = nid
-            user_states[cid] = "admin_menu"; user_data.pop(cid, None)
-            bot.send_message(cid, f"✅ تم حفظ ({len(files)}) محتوى بنجاح!", reply_markup=kb(ADMIN_ITEMS))
-            bot.send_message(cid, "هل تريد إرسال إشعار فوري للطلاب بهذا المحتوى؟", reply_markup=InlineKeyboardMarkup().add(InlineKeyboardButton("📢 إرسال إشعار الآن", callback_data=f"notify_new_{first_id}"), InlineKeyboardButton("🔙 لوحة الإدارة", callback_data="admin_home")))
-            return True
-        ct, fid, tc = extract_media(m)
-        if not ct: return bot.send_message(cid, "⚠️ نوع غير مدعوم.", reply_markup=BULK_KB) or True
-        d.setdefault("files", []).append((ct, fid, tc))
-        bot.send_message(cid, f"✅ تم استلام الملف ({len(d['files'])}). أرسل غيره أو اضغط (✅ حفظ وإنهاء الرفع).", reply_markup=BULK_KB); return True
-    return False
-
-def handle_states_2(m, st, txt):
-    cid, uid = m.chat.id, m.from_user.id
-    if st == "admin_save_new_subject" and is_admin(uid):
-        if not txt: return bot.send_message(cid, "⚠️ اكتب اسم المادة.", reply_markup=CANCEL_KB) or True
-        sem = user_data.get(cid, {}).get("new_sub_sem", SEMESTERS[0])
-        if txt in get_subjects_by_sem(sem): bot.send_message(cid, f"⚠️ المادة ({txt}) موجودة مسبقاً.", reply_markup=kb(ADMIN_ITEMS))
-        else:
-            q_exec("INSERT INTO custom_subjects (semester, name) VALUES (?, ?)", (sem, txt)); refresh_subjects_cache()
-            bot.send_message(cid, f"✅ تم إضافة المادة ({txt}).", reply_markup=kb(ADMIN_ITEMS))
-        user_states[cid] = "admin_menu"; user_data.pop(cid, None); return True
-    if st == "admin_save_edit_subject" and is_admin(uid):
-        if not txt: return bot.send_message(cid, "⚠️ اكتب الاسم الجديد.", reply_markup=CANCEL_KB) or True
-        old_n, sem = user_data.get(cid, {}).get("edit_old_name", ""), user_data.get(cid, {}).get("edit_sem", "")
-        q_exec("UPDATE custom_subjects SET name = ? WHERE semester = ? AND name = ?", (txt, sem, old_n))
-        q_exec("UPDATE content SET subject = ? WHERE semester = ? AND subject = ?", (txt, sem, old_n))
-        refresh_subjects_cache(); user_states[cid] = "admin_menu"; user_data.pop(cid, None)
-        bot.send_message(cid, f"✅ تم التعديل إلى ({txt}).", reply_markup=kb(ADMIN_ITEMS)); return True
-    if st == "admin_save_schedule" and is_admin(uid):
-        ct, fid, tc = extract_media(m)
-        if not ct: return bot.send_message(cid, "⚠️ أرسل صورة أو PDF أو نص.", reply_markup=CANCEL_KB) or True
-        q_exec("INSERT INTO settings (key, content_type, file_id, text_content) VALUES ('schedule', ?, ?, ?) ON CONFLICT (key) DO UPDATE SET content_type = EXCLUDED.content_type, file_id = EXCLUDED.file_id, text_content = EXCLUDED.text_content", (ct, fid, tc))
-        user_states[cid] = "admin_menu"; bot.send_message(cid, "✅ تم تحديث الجدول!", reply_markup=kb(ADMIN_ITEMS)); return True
-    if st == "admin_send_reminder" and is_admin(uid):
-        if not txt: return bot.send_message(cid, "⚠️ اكتب نص التذكير.", reply_markup=CANCEL_KB) or True
-        rem_id = q_insert("INSERT INTO reminders (reminder, date_str) VALUES (?, ?)", (txt, now_str()))
-        user_states[cid] = "admin_menu"
-        bot.send_message(cid, "⏳ جارٍ إرسال التذكير لجميع المشتركين...", reply_markup=kb(ADMIN_ITEMS))
-        def _bcast():
-            ok, fail = 0, 0
-            rkb = InlineKeyboardMarkup().add(InlineKeyboardButton("✅ تم الاطلاع", callback_data=f"readrem_{rem_id}"))
-            for u in q_all("SELECT user_id FROM users WHERE is_banned = 0"):
-                try: bot.send_message(u["user_id"], f"🔔 تذكير جديد:\n\n{txt}", reply_markup=rkb); ok += 1
-                except Exception: fail += 1
-            bot.send_message(cid, f"✅ تم إرسال التذكير (#{rem_id})\n📨 وصل إلى ({ok}) | ❌ تعذر ({fail})", reply_markup=InlineKeyboardMarkup().add(InlineKeyboardButton("👁️ من قرأ التذكير", callback_data=f"remreads_{rem_id}"), InlineKeyboardButton("🔙 الإدارة", callback_data="admin_home")))
-        threading.Thread(target=_bcast, daemon=True).start(); return True
-    if st == "admin_exam_subj" and is_admin(uid):
-        if not txt: return bot.send_message(cid, "⚠️ اكتب اسم المادة.", reply_markup=CANCEL_KB) or True
-        user_data[cid] = {"subject": txt}; user_states[cid] = "admin_exam_title"
-        bot.send_message(cid, "📝 اكتب عنوان الاختبار أو التكليف:", reply_markup=CANCEL_KB); return True
-    if st == "admin_exam_title" and is_admin(uid):
-        if not txt: return bot.send_message(cid, "⚠️ اكتب العنوان.", reply_markup=CANCEL_KB) or True
-        user_data[cid]["title"] = txt; user_states[cid] = "admin_exam_date"
-        bot.send_message(cid, "📅 اكتب الموعد بصيغة YYYY-MM-DD HH:MM\nمثال: 2027-01-15 09:00", reply_markup=CANCEL_KB); return True
-    if st == "admin_exam_date" and is_admin(uid):
-        if not txt: return bot.send_message(cid, "⚠️ اكتب التاريخ.", reply_markup=CANCEL_KB) or True
-        user_data[cid]["due_date"] = txt; user_states[cid] = "admin_exam_notes"
-        bot.send_message(cid, "📌 اكتب ملاحظات (أو: لا يوجد):", reply_markup=CANCEL_KB); return True
-    if st == "admin_exam_notes" and is_admin(uid):
-        d = user_data.get(cid, {})
-        q_exec("INSERT INTO exams (title, subject, due_date, notes) VALUES (?, ?, ?, ?)", (d.get("title", ""), d.get("subject", ""), d.get("due_date", ""), txt or "لا يوجد"))
-        user_states[cid] = "admin_menu"; user_data.pop(cid, None)
-        bot.send_message(cid, "✅ تم إضافة الموعد بنجاح!", reply_markup=kb(ADMIN_ITEMS)); return True
-    if st in ("admin_ban_id", "admin_unban_id", "admin_add_admin_id") and is_owner(uid):
-        if not txt.isdigit(): return bot.send_message(cid, "⚠️ أرسل رقم ID صحيحاً (أرقام فقط).", reply_markup=CANCEL_KB) or True
-        tid = int(txt)
-        if st == "admin_ban_id":
-            if is_owner(tid): bot.send_message(cid, "⚠️ لا يمكن حظر المالك!", reply_markup=kb(ADMIN_ITEMS))
-            else:
-                CACHE["banned"].add(tid)
-                q_exec("INSERT INTO users (user_id, full_name, joined_at, is_banned) VALUES (?, 'مستخدم', ?, 1) ON CONFLICT (user_id) DO UPDATE SET is_banned = 1", (tid, now_str()))
-                bot.send_message(cid, f"🚫 تم حظر ({tid}).", reply_markup=kb(ADMIN_ITEMS))
-        elif st == "admin_unban_id":
-            CACHE["banned"].discard(tid); q_exec("UPDATE users SET is_banned = 0 WHERE user_id = ?", (tid,))
-            bot.send_message(cid, f"✅ تم فك الحظر عن ({tid}).", reply_markup=kb(ADMIN_ITEMS))
-        else:
-            u = q_one("SELECT full_name FROM users WHERE user_id = ?", (tid,)); CACHE["admins"].add(tid)
-            q_exec("INSERT INTO admins (user_id, full_name, added_at) VALUES (?, ?, ?) ON CONFLICT (user_id) DO UPDATE SET full_name = EXCLUDED.full_name", (tid, u["full_name"] if u else str(tid), now_str()))
-            bot.send_message(cid, f"✅ تم تعيين ({tid}) مشرفاً مساعداً!", reply_markup=kb(ADMIN_ITEMS))
-        user_states[cid] = "admin_menu"; return True
-    return False
-
-def handle_all_msgs(m):
-    cid, uid = m.chat.id, m.from_user.id
-    register_user(m.from_user)
-    if check_blocked_or_maint(cid, uid): return
-    txt = m.text.strip() if m.text else ""; st = user_states.get(cid)
-    if txt in [CANCEL_BTN, "إلغاء", "/cancel", "cancel"]:
-        user_states.pop(cid, None); user_data.pop(cid, None)
-        if is_admin(uid) and st and st not in ("ask_q", "search_lib", "contrib_title", "contrib_file"):
-            return bot.send_message(cid, "✅ تم الإلغاء والرجوع للوحة الإدارة.", reply_markup=kb(ADMIN_ITEMS))
-        return bot.send_message(cid, "✅ تم الإلغاء والرجوع للقائمة الرئيسية.", reply_markup=kb(HOME_ITEMS))
-    if st == "admin_add_files" and is_admin(uid): handle_states_1(m, st, txt); return
-    if txt == "🏠 القائمة الرئيسية": return send_home(cid)
-    if is_admin(uid) and txt in ADMIN_ITEMS: return handle_admin_menu_btn(m, txt)
-    if txt in HOME_ITEMS: return handle_home_menu_btn(m, txt)
-    if st and (handle_states_1(m, st, txt) or handle_states_2(m, st, txt)): return
-    bot.send_message(cid, "اختر من الأزرار بالأسفل أو أرسل /start للرئيسية.", reply_markup=kb(ADMIN_ITEMS if (is_admin(uid) and st == "admin_menu") else HOME_ITEMS))
+_executor = _Pool(max_workers=4)
+_BASE_URL = (os.environ.get("WEBHOOK_URL") or os.environ.get("RENDER_EXTERNAL_URL") or "").strip().rstrip("/")
+_WH_SECRET = _hashlib.sha256((bot.token or "bot").encode()).hexdigest()[:24] if bot else "hook"
 
 if bot:
-    bot.register_message_handler(start_cmd, commands=["start"])
-    bot.register_message_handler(handle_admin_access, commands=["admin"])
-    bot.register_message_handler(handle_admin_access, func=lambda m: bool(m.text and m.text.strip().lower() in ["admin", "ادمن", "أدمن", "⚙️ لوحة الإدارة"]))
-    bot.register_callback_query_handler(handle_callback, func=lambda c: True)
-    bot.register_message_handler(handle_all_msgs, func=lambda m: True, content_types=["text", "document", "video", "photo", "audio", "voice"])
+    @app.route(f"/webhook/{_WH_SECRET}", methods=["POST"])
+    def _telegram_webhook():
+        if _req.headers.get("content-type", "").startswith("application/json"):
+            try:
+                upd = _TgUpdate.de_json(_req.get_data().decode("utf-8"))
+                if upd:
+                    _executor.submit(bot.process_new_updates, [upd])
+            except Exception as e:
+                logger.error(f"Webhook error: {e}")
+            return "OK", 200
+        return "Forbidden", 403
+
+def _setup_webhook():
+    if not bot or not _BASE_URL:
+        return
+    time.sleep(2)
+    target = f"{_BASE_URL}/webhook/{_WH_SECRET}"
+    try:
+        info = bot.get_webhook_info()
+        if info.url != target:
+            bot.set_webhook(url=target, drop_pending_updates=True)
+            logger.info(f"Webhook active: {target}")
+    except Exception as e:
+        logger.error(f"Webhook setup error: {e}")
 
 def run_bot():
-    if not bot: logger.error("TELEGRAM_BOT_TOKEN غير مضبوط!"); return
-    try: bot.remove_webhook()
-    except Exception as e: logger.warning(e)
+    if not bot:
+        logger.error("TELEGRAM_BOT_TOKEN غير مضبوط!")
+        return
+    try:
+        bot.remove_webhook()
+    except Exception as e:
+        logger.warning(e)
     while True:
-        try: bot.infinity_polling(timeout=20, long_polling_timeout=10, skip_pending=True)
-        except Exception as e: logger.error(f"Polling error: {e}"); time.sleep(5)
+        try:
+            bot.infinity_polling(timeout=20, long_polling_timeout=10, skip_pending=True)
+        except Exception as e:
+            logger.error(f"Polling error: {e}")
+            time.sleep(5)
 
 _bot_started = False
 if not _bot_started and bot:
     _bot_started = True
-    threading.Thread(target=run_bot, daemon=True).start()
+    if _BASE_URL:
+        threading.Thread(target=_setup_webhook, daemon=True).start()
+    else:
+        threading.Thread(target=run_bot, daemon=True).start()
 
 if __name__ == "__main__":
-    app.run(host="0.0.0.0", port=int(os.environ.get("PORT", 10000)))
+    app.run(host="0.0.0.0", port=int(os.environ.get("PORT", 10000)), threaded=True)
+
 
