@@ -55,7 +55,7 @@ WEBHOOK_PATH = (
 )
 FULL_WEBHOOK_URL = f"{WEBHOOK_BASE_URL}/webhook/{WEBHOOK_PATH}" if (TOKEN and WEBHOOK_BASE_URL) else ""
 
-bot = telebot.TeleBot(TOKEN, threaded=True, num_threads=4) if TOKEN else None
+bot = telebot.TeleBot(TOKEN, threaded=False) if TOKEN else None
 
 @app.route("/", methods=["GET", "HEAD"])
 def home():
