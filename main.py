@@ -8,6 +8,7 @@ import sqlite3
 import threading
 import logging
 import time
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 import telebot
@@ -37,7 +38,7 @@ try:
     ADMIN_ID = int(os.getenv("ADMIN_USER_ID", "0").strip() or "0")
 except ValueError:
     ADMIN_ID = 0
-
+# --- الجزء 2 ---
 WEBHOOK_BASE_URL = (
     os.getenv("WEBHOOK_URL", "").strip()
     or os.getenv("RENDER_EXTERNAL_URL", "").strip()
@@ -85,8 +86,7 @@ ADMIN_ITEMS = [
 ]
 user_states = {}
 user_data = {}
-
-# --- الجزء 2 ---
+# --- الجزء 3 ---
 _pg_pool = None
 _pool_lock = threading.Lock()
 _last_pg_ok = 0.0
@@ -130,7 +130,7 @@ def get_conn():
     c = sqlite3.connect(DB_FILE, timeout=30, check_same_thread=False)
     c.row_factory = sqlite3.Row
     return c
-
+# --- الجزء 4 ---
 @contextmanager
 def db():
     global _last_pg_ok
@@ -164,7 +164,7 @@ def _run_db(fn):
                 _last_pg_ok = 0.0
                 continue
             raise
-
+# --- الجزء 5 ---
 def q_exec(sql, params=()):
     def _f(conn):
         cur = conn.cursor(); cur.execute(_sql(sql), params)
@@ -190,7 +190,7 @@ def q_all(sql, params=()):
     def _f(conn):
         cur = conn.cursor(); cur.execute(_sql(sql), params); return cur.fetchall()
     return _run_db(_f)
-# --- الجزء 3 ---
+# --- الجزء 6 ---
 def init_db():
     pk = "SERIAL PRIMARY KEY" if USE_PG else "INTEGER PRIMARY KEY AUTOINCREMENT"
     tables = [
@@ -203,7 +203,7 @@ def init_db():
         "CREATE TABLE IF NOT EXISTS user_preferences (user_id BIGINT PRIMARY KEY, semester TEXT)",
         "CREATE TABLE IF NOT EXISTS users (user_id BIGINT PRIMARY KEY, full_name TEXT DEFAULT '', username TEXT DEFAULT '', joined_at TEXT DEFAULT '', is_banned INTEGER DEFAULT 0)",
         "CREATE TABLE IF NOT EXISTS favorites (user_id BIGINT, content_id INTEGER, created_at TEXT DEFAULT '', PRIMARY KEY (user_id, content_id))",
-        f"CREATE TABLE IF NOT EXISTS exams (id {pk}, title TEXT, subject TEXT, due_date TEXT, notes TEXT DEFAULT '')",
+        f"CREATE TABLE IF NOT EXISTS exams (id {pk}, title TEXT, subject TEXT, due_date TEXT, notes TEXT DEFAULT '', reminded_24h INTEGER DEFAULT 0)",
         f"CREATE TABLE IF NOT EXISTS contributions (id {pk}, user_id BIGINT, full_name TEXT, username TEXT, semester TEXT, subject TEXT, category TEXT, title TEXT, content_type TEXT, file_id TEXT, text_content TEXT, status TEXT DEFAULT 'pending', created_at TEXT DEFAULT '')",
         f"CREATE TABLE IF NOT EXISTS activity_logs (id {pk}, user_id BIGINT, full_name TEXT, username TEXT, action TEXT, details TEXT, content_id INTEGER DEFAULT 0, created_at TEXT DEFAULT '')",
         "CREATE TABLE IF NOT EXISTS admins (user_id BIGINT PRIMARY KEY, full_name TEXT DEFAULT '', added_at TEXT DEFAULT '')",
@@ -215,6 +215,7 @@ def init_db():
             "ALTER TABLE users ADD COLUMN IF NOT EXISTS is_banned INTEGER DEFAULT 0",
             "ALTER TABLE content ADD COLUMN IF NOT EXISTS added_by TEXT DEFAULT ''",
             "ALTER TABLE content ADD COLUMN IF NOT EXISTS created_at TEXT DEFAULT ''",
+            "ALTER TABLE exams ADD COLUMN IF NOT EXISTS reminded_24h INTEGER DEFAULT 0",
         ]:
             q_exec(col)
     else:
@@ -222,10 +223,11 @@ def init_db():
             "ALTER TABLE users ADD COLUMN is_banned INTEGER DEFAULT 0",
             "ALTER TABLE content ADD COLUMN added_by TEXT DEFAULT ''",
             "ALTER TABLE content ADD COLUMN created_at TEXT DEFAULT ''",
+            "ALTER TABLE exams ADD COLUMN reminded_24h INTEGER DEFAULT 0",
         ]:
             try: q_exec(col)
             except Exception: pass
-
+# --- الجزء 7 ---
 def init_default_subjects():
     defaults = {
         "الفصل الدراسي الأول": [
@@ -265,7 +267,7 @@ def load_cache():
 init_db()
 init_default_subjects()
 load_cache()
-# --- الجزء 4 ---
+# --- الجزء 8 ---
 def now_dt():
     return datetime.now(timezone.utc).replace(tzinfo=None) + timedelta(hours=3)
 
@@ -298,7 +300,7 @@ def set_user_semester(uid, sem):
 
 def get_subjects_by_sem(sem):
     return CACHE["subjects"].get(sem, [])
-
+# --- الجزء 9 ---
 def register_user(user):
     if not user:
         return
@@ -337,7 +339,7 @@ def log_activity(user, action, details="", content_id=0):
         except Exception as e:
             logger.error(f"log_activity error: {e}")
     threading.Thread(target=_save, daemon=True).start()
-# --- الجزء 5 ---
+# --- الجزء 10 ---
 def kb(items, cols=2):
     m = ReplyKeyboardMarkup(resize_keyboard=True, row_width=cols)
     for i in range(0, len(items), cols):
@@ -385,7 +387,7 @@ def send_stored_item(cid, ctype, fid, tcontent, caption="", reply_markup=None):
         bot.send_audio(cid, fid, caption=caption[:1024], reply_markup=reply_markup)
     elif ctype == "voice":
         bot.send_voice(cid, fid, caption=caption[:1024], reply_markup=reply_markup)
-
+# --- الجزء 11 ---
 def send_home(cid):
     user_states.pop(cid, None); user_data.pop(cid, None)
     if bot:
@@ -420,7 +422,7 @@ def check_blocked_or_maint(cid, uid, cb_id=None):
         bot.answer_callback_query(cb_id, msg, show_alert=True) if cb_id else bot.send_message(cid, msg)
         return True
     return False
-# --- الجزء 6 ---
+# --- الجزء 12 ---
 def show_student_tools(cid, edit_msg_id=None):
     m = InlineKeyboardMarkup()
     m.add(InlineKeyboardButton("🔍 بحث في المكتبة", callback_data="stu_search"), InlineKeyboardButton("🆕 آخر الإضافات", callback_data="stu_latest"))
@@ -459,7 +461,7 @@ def show_subjects_for_user(cid, uid, attachments_only=False, edit_msg_id=None):
         txt = f"📎 ملحقات مواد ({sem}):\nاختر المادة:" if attachments_only else f"📚 مواد ({sem}):\nاختر المادة التعليمية:"
     m.add(InlineKeyboardButton("🔄 تغيير الفصل", callback_data=f"change_sem_{flag}"), InlineKeyboardButton("🏠 الرئيسية", callback_data="go_home"))
     safe_edit(cid, edit_msg_id, txt, m) if edit_msg_id else bot.send_message(cid, txt, reply_markup=m)
-
+# --- الجزء 13 ---
 def show_subject_categories(cid, mid, sem_idx, sub_idx):
     if sem_idx < 0 or sem_idx >= len(SEMESTERS): return False
     sem, subs = SEMESTERS[sem_idx], get_subjects_by_sem(SEMESTERS[sem_idx])
@@ -499,7 +501,7 @@ def show_lecture_preview(cid, mid, item_id, sem_idx, sub_idx, cat_idx, from_att)
     m.add(InlineKeyboardButton("🔙 للقائمة", callback_data=f"cat_{sem_idx}_{sub_idx}_{cat_idx}_{from_att}"), InlineKeyboardButton("🏠 الرئيسية", callback_data="go_home"))
     safe_edit(cid, mid, f"📚 المادة: {ref['subject']}\n📂 القسم: {ref['category']}\n📖 العنوان: {ref['title']}", m)
     return True
-# --- الجزء 7 ---
+# --- الجزء 14 ---
 def is_fav(uid, item_id):
     return bool(q_one("SELECT 1 AS ok FROM favorites WHERE user_id = ? AND content_id = ?", (uid, item_id)))
 
@@ -538,7 +540,7 @@ def show_favorites(cid, uid, edit_msg_id=None):
         m.add(InlineKeyboardButton(f"⭐ {r['subject']} | {r['title']}"[:55], callback_data=f"open_{r['id']}"))
     m.add(InlineKeyboardButton("🔙 للأدوات", callback_data="stu_tools"), InlineKeyboardButton("🏠 الرئيسية", callback_data="go_home"))
     safe_edit(cid, edit_msg_id, txt, m) if edit_msg_id else bot.send_message(cid, txt, reply_markup=m)
-
+# --- الجزء 15 ---
 def format_countdown(due_str):
     for fmt in ("%Y-%m-%d %H:%M", "%Y-%m-%d"):
         try:
@@ -558,8 +560,10 @@ def show_exams(cid, edit_msg_id=None, admin_mode=False):
         for r in rows:
             line = f"📌 {r['title']} — ({r['subject']})\n📅 {r['due_date']} | {format_countdown(r['due_date'])}"
             if r["notes"] and r["notes"].strip() not in ["لا يوجد", "-", ""]: line += f"\n📝 {r['notes']}"
+            if admin_mode:
+                line += "\n" + ("🔔 تم إرسال التنبيه التلقائي (24 ساعة)" if r["reminded_24h"] == 1 else "⏱️ التنبيه التلقائي مفعّل (قبل 24 ساعة)")
+                m.add(InlineKeyboardButton(f"🗑️ حذف: {r['title']}"[:45], callback_data=f"delexam_{r['id']}"))
             lines.append(line + "\n━━━━━━━━━━━━")
-            if admin_mode: m.add(InlineKeyboardButton(f"🗑️ حذف: {r['title']}"[:45], callback_data=f"delexam_{r['id']}"))
         txt = "\n".join(lines)[:4000]
     if admin_mode:
         m.add(InlineKeyboardButton("➕ إضافة موعد اختبار/تكليف", callback_data="adm_add_exam"))
@@ -580,12 +584,12 @@ def do_search(cid, user, query):
     m.add(InlineKeyboardButton("🔙 للأدوات", callback_data="stu_tools"), InlineKeyboardButton("🏠 الرئيسية", callback_data="go_home"))
     bot.send_message(cid, f"🔍 نتائج البحث عن «{query}» ({len(rows)}):", reply_markup=m)
     bot.send_message(cid, "اختر من النتائج بالأعلى أو استخدم القائمة:", reply_markup=kb(HOME_ITEMS))
-# --- الجزء 8 ---
+# --- الجزء 16 ---
 def show_admin_content_menu(cid, edit_msg_id=None):
     p_cnt = q_one("SELECT COUNT(*) AS c FROM contributions WHERE status = 'pending'")["c"]
     m = InlineKeyboardMarkup()
-    m.add(InlineKeyboardButton("➕ إضافة محتوى", callback_data="adm_back_addc"), InlineKeyboardButton("🗑️ حذف محتوى", callback_data="adm_back_delc"))
-    m.add(InlineKeyboardButton(f"📥 مساهمات الطلاب ({p_cnt})", callback_data="adm_contribs"))
+    m.add(InlineKeyboardButton("➕ إضافة محتوى", callback_data="adm_back_addc"), InlineKeyboardButton("✏️ تعديل محتوى", callback_data="adm_back_editc"))
+    m.add(InlineKeyboardButton("🗑️ حذف محتوى", callback_data="adm_back_delc"), InlineKeyboardButton(f"📥 مساهمات الطلاب ({p_cnt})", callback_data="adm_contribs"))
     m.add(InlineKeyboardButton("🔙 لوحة الإدارة", callback_data="admin_home"))
     txt = "📂 إدارة المحتوى — اختر العملية المطلوبة:"
     safe_edit(cid, edit_msg_id, txt, m) if edit_msg_id else bot.send_message(cid, txt, reply_markup=m)
@@ -615,7 +619,7 @@ def show_admin_comm_menu(cid, edit_msg_id=None):
     m.add(InlineKeyboardButton("🔙 لوحة الإدارة", callback_data="admin_home"))
     txt = "📢 التذكيرات وأسئلة الطلاب — اختر:"
     safe_edit(cid, edit_msg_id, txt, m) if edit_msg_id else bot.send_message(cid, txt, reply_markup=m)
-
+# --- الجزء 17 ---
 def show_admin_stats(cid, edit_msg_id=None):
     u_cnt = q_one("SELECT COUNT(*) AS c FROM users")["c"]
     c_cnt = q_one("SELECT COUNT(*) AS c FROM content")["c"]
@@ -636,7 +640,7 @@ def show_admin_stats(cid, edit_msg_id=None):
     m.add(InlineKeyboardButton("👁️ قراء التذكيرات", callback_data="adm_rem_list"), InlineKeyboardButton("📥 تصدير Excel", callback_data="adm_export_csv"))
     m.add(InlineKeyboardButton("🔙 لوحة الإدارة", callback_data="admin_home"))
     safe_edit(cid, edit_msg_id, txt, m) if edit_msg_id else bot.send_message(cid, txt, reply_markup=m)
-# --- الجزء 9 ---
+
 def show_users_page(cid, mid, page):
     per, offset = 10, max(0, page) * 10
     total = q_one("SELECT COUNT(*) AS c FROM users")["c"]
@@ -653,7 +657,7 @@ def show_users_page(cid, mid, page):
     if nav: m.row(*nav)
     m.add(InlineKeyboardButton("🔙 للإحصائيات", callback_data="adm_stats"), InlineKeyboardButton("🔙 الإدارة", callback_data="admin_home"))
     safe_edit(cid, mid, txt, m)
-
+# --- الجزء 18 ---
 def show_user_activity(cid, mid, target_uid):
     u = q_one("SELECT * FROM users WHERE user_id = ?", (target_uid,))
     if not u: return False
@@ -696,7 +700,7 @@ def export_users_csv(cid):
     bio = io.BytesIO(buf.getvalue().encode("utf-8-sig"))
     bio.name = f"saba_it_users_{now_dt().strftime('%Y%m%d')}.csv"
     bot.send_document(cid, bio, caption=f"📥 قائمة المشتركين ({len(rows)} طالب) — تفتح في Excel.")
-# --- الجزء 10 ---
+# --- الجزء 19 ---
 def show_reminders_report_list(cid, mid):
     rows = q_all("SELECT id, reminder FROM reminders ORDER BY id DESC LIMIT 20")
     m = InlineKeyboardMarkup()
@@ -735,7 +739,7 @@ def show_system_settings(cid, uid, edit_msg_id=None):
     m.add(InlineKeyboardButton("🔙 لوحة الإدارة", callback_data="admin_home"))
     txt = f"⚙️ إعدادات النظام:\n\n🛠️ وضع الصيانة: {'🔴 مفعل (متوقف عن الطلاب)' if maint else '🟢 متوقف (يعمل للجميع)'}"
     safe_edit(cid, edit_msg_id, txt, m) if edit_msg_id else bot.send_message(cid, txt, reply_markup=m)
-
+# --- الجزء 20 ---
 def show_pending_contributions(cid):
     rows = q_all("SELECT * FROM contributions WHERE status = 'pending' ORDER BY id ASC LIMIT 10")
     if not rows: return bot.send_message(cid, "📥 لا توجد مساهمات جديدة بانتظار المراجعة.")
@@ -745,14 +749,42 @@ def show_pending_contributions(cid):
         send_stored_item(cid, r["content_type"], r["file_id"], r["text_content"], caption=cap, reply_markup=mk)
 
 def show_admin_questions(cid):
-    rows = q_all("SELECT * FROM questions ORDER BY id DESC LIMIT 15")
+    rows = q_all(
+        "SELECT q.*, u.full_name AS u_full_name, u.username AS u_username "
+        "FROM questions q LEFT JOIN users u ON u.user_id = q.user_id "
+        "ORDER BY q.id DESC LIMIT 15"
+    )
     if not rows: return bot.send_message(cid, "📭 لا توجد أسئلة من الطلاب حالياً.")
     for r in rows:
         ic = "✅" if r["status"] == "تم الرد" else "⏳"
-        msg = f"❓ سؤال #{r['id']} ({ic} {r['status']})\n👤 {r['username'] or r['user_id']}\n📝 {r['question']}"
+        uid = r["user_id"]
+        q_un = (r["username"] or "").strip()
+        u_un = (r["u_username"] or "").strip()
+        u_fn = (r["u_full_name"] or "").strip()
+        handle = u_un if u_un.startswith("@") else (q_un if q_un.startswith("@") else "")
+        fn = u_fn or (q_un if (q_un and not q_un.startswith("@") and q_un != str(uid)) else "طالب")
+        uname = handle.lstrip("@").strip()
+        un_txt = f"@{uname}" if uname else "لا يوجد يوزر"
+        msg = (
+            f"❓ سؤال #{r['id']} ({ic} {r['status']})\n"
+            f"👤 الاسم: {fn}\n"
+            f"🔗 اليوزر: {un_txt}\n"
+            f"🆔 الآيدي: {uid}\n\n"
+            f"📝 {r['question']}"
+        )
         if r["answer"]: msg += f"\n\n💬 الرد:\n{r['answer']}"
-        bot.send_message(cid, msg[:4000], reply_markup=InlineKeyboardMarkup().add(InlineKeyboardButton(f"💬 الرد على #{r['id']}", callback_data=f"replyq_{r['id']}")))
-
+        dm_url = f"https://t.me/{uname}" if uname else f"tg://user?id={uid}"
+        mk = InlineKeyboardMarkup().add(InlineKeyboardButton(f"💬 الرد على #{r['id']}", callback_data=f"replyq_{r['id']}"))
+        mk_dm = InlineKeyboardMarkup().add(
+            InlineKeyboardButton(f"💬 الرد على #{r['id']}", callback_data=f"replyq_{r['id']}"),
+            InlineKeyboardButton("📩 مراسلة خاص", url=dm_url),
+        )
+        try:
+            bot.send_message(cid, msg[:4000], reply_markup=mk_dm)
+        except Exception:
+            try: bot.send_message(cid, msg[:4000], reply_markup=mk)
+            except Exception: pass
+# --- الجزء 21 ---
 def show_student_questions(cid, uid, edit_msg_id=None):
     rows = q_all("SELECT * FROM questions WHERE user_id = ? ORDER BY id DESC LIMIT 10", (uid,))
     if not rows:
@@ -762,7 +794,7 @@ def show_student_questions(cid, uid, edit_msg_id=None):
         txt = "\n".join(parts)[:4000]
     m = InlineKeyboardMarkup().add(InlineKeyboardButton("🔙 للتواصل", callback_data="stu_contact"), InlineKeyboardButton("🏠 الرئيسية", callback_data="go_home"))
     safe_edit(cid, edit_msg_id, txt, m) if edit_msg_id else bot.send_message(cid, txt, reply_markup=m)
-# --- الجزء 11 ---
+
 def handle_student_cb(c):
     cid, uid, mid, data = c.message.chat.id, c.from_user.id, c.message.message_id, c.data
     if data == "noop": bot.answer_callback_query(c.id, "✅ تم تسجيل اطلاعك مسبقاً."); return True, True
@@ -793,6 +825,7 @@ def handle_student_cb(c):
         set_user_semester(uid, chosen); log_activity(c.from_user, "اختيار فصل", chosen)
         bot.answer_callback_query(c.id, f"✅ تم تحديد {chosen}!")
         show_subjects_for_user(cid, uid, attachments_only=(int(p[2]) == 1), edit_msg_id=mid); return True, True
+# --- الجزء 22 ---
     if data.startswith("change_sem_"):
         f = int(data.split("_")[2]); m = InlineKeyboardMarkup()
         for i, s in enumerate(SEMESTERS): m.add(InlineKeyboardButton(f"🎓 {s}", callback_data=f"setsem_{i}_{f}"))
@@ -839,6 +872,7 @@ def handle_student_cb(c):
         try: bot.edit_message_reply_markup(cid, mid, reply_markup=new_mk)
         except Exception: pass
         bot.answer_callback_query(c.id, msg); return True, True
+# --- الجزء 23 ---
     if data.startswith("readrem_"):
         rid = int(data.split("_")[1])
         fn = " ".join(filter(None, [c.from_user.first_name, c.from_user.last_name])).strip() or "مستخدم"
@@ -874,7 +908,37 @@ def handle_student_cb(c):
         user_states[cid] = "contrib_title"
         bot.send_message(cid, "📖 اكتب عنواناً واضحاً للملخص:", reply_markup=CANCEL_KB); return True, False
     return False, False
-# --- الجزء 12 ---
+# --- الجزء 24 ---
+def _show_edit_item_card(cid, mid, iid, si, subi, ci):
+    ref = q_one("SELECT * FROM content WHERE id = ?", (iid,))
+    if not ref:
+        return False
+    cnt_row = q_one(
+        "SELECT COUNT(*) AS c FROM content WHERE semester = ? AND subject = ? AND category = ? AND title = ?",
+        (ref["semester"], ref["subject"], ref["category"], ref["title"]),
+    )
+    cnt = cnt_row["c"] if cnt_row else 1
+    txt = (
+        f"✏️ تعديل المحاضرة:\n\n"
+        f"🎓 {ref['semester']}\n📚 المادة: {ref['subject']}\n📂 القسم: {ref['category']}\n"
+        f"📖 العنوان: {ref['title']}\n👨‍🏫 الدكتور: {ref['doctor']}\n"
+        f"📝 الملاحظات: {ref['notes'] or 'لا يوجد'}\n📦 عدد الملفات: {cnt}\n\n"
+        f"اختر التعديل المطلوب:"
+    )
+    m = InlineKeyboardMarkup()
+    m.add(
+        InlineKeyboardButton("✏️ تعديل العنوان", callback_data=f"edcfld_title_{iid}_{si}_{subi}_{ci}"),
+        InlineKeyboardButton("👨‍🏫 تعديل الدكتور", callback_data=f"edcfld_doc_{iid}_{si}_{subi}_{ci}"),
+    )
+    m.add(
+        InlineKeyboardButton("📝 تعديل الملاحظات", callback_data=f"edcfld_notes_{iid}_{si}_{subi}_{ci}"),
+        InlineKeyboardButton("➕ إلحاق ملفات", callback_data=f"edcadd_{iid}_{si}_{subi}_{ci}"),
+    )
+    m.add(InlineKeyboardButton(f"🗑️ حذف المحاضرة كاملة ({cnt} ملف)", callback_data=f"edcdelall_{iid}_{si}_{subi}_{ci}"))
+    m.add(InlineKeyboardButton("🔙 للقائمة", callback_data=f"editc_cat_{si}_{subi}_{ci}"), InlineKeyboardButton("🔙 الإدارة", callback_data="admin_home"))
+    safe_edit(cid, mid, txt, m)
+    return True
+# --- الجزء 25 ---
 def handle_admin_cb_1(c):
     cid, uid, mid, data = c.message.chat.id, c.from_user.id, c.message.message_id, c.data
     if data == "admin_home": bot.answer_callback_query(c.id); send_admin_home(cid); return True, True
@@ -892,6 +956,7 @@ def handle_admin_cb_1(c):
         user_states[cid] = "admin_send_reminder"
         bot.send_message(cid, "🔔 اكتب نص التذكير لإرساله لجميع المشتركين:", reply_markup=CANCEL_KB); return True, False
     if data == "adm_back_addc": send_semesters_inline(cid, "➕ اختر الفصل لإضافة المحتوى:", "admin_sem_", edit_msg_id=mid, back_cb="adm_menu_content"); return True, False
+    if data == "adm_back_editc": send_semesters_inline(cid, "✏️ اختر الفصل لتعديل محاضرة:", "editc_sem_", edit_msg_id=mid, back_cb="adm_menu_content"); return True, False
     if data == "adm_back_delc": send_semesters_inline(cid, "🗑️ اختر الفصل لحذف محتوى:", "delc_sem_", edit_msg_id=mid, back_cb="adm_menu_content"); return True, False
     if data == "adm_back_addsub": send_semesters_inline(cid, "➕ اختر الفصل لإضافة مادة:", "addsub_sem_", edit_msg_id=mid, back_cb="adm_subs_menu"); return True, False
     if data == "adm_back_editsub": send_semesters_inline(cid, "✏️ اختر الفصل لتعديل مادة:", "editsub_sem_", edit_msg_id=mid, back_cb="adm_subs_menu"); return True, False
@@ -922,6 +987,94 @@ def handle_admin_cb_1(c):
         user_data[cid] = {"semester": sem, "subject": subs[subi], "category": CATEGORIES[ci], "files": []}
         user_states[cid] = "admin_add_doc"
         bot.send_message(cid, "👨‍🏫 اكتب اسم الدكتور (أو أرسل: لا يوجد):", reply_markup=CANCEL_KB); return True, False
+# --- الجزء 26 ---
+    if data.startswith("editc_sem_"):
+        si = int(data.split("_")[2])
+        if si < 0 or si >= len(SEMESTERS): bot.answer_callback_query(c.id, "⚠️ غير موجود.", show_alert=True); return True, True
+        subs, m = get_subjects_by_sem(SEMESTERS[si]), InlineKeyboardMarkup()
+        for i, s in enumerate(subs): m.add(InlineKeyboardButton(s, callback_data=f"editc_sub_{si}_{i}"))
+        m.add(InlineKeyboardButton("🔙 للفصول", callback_data="adm_back_editc"), InlineKeyboardButton("🔙 الإدارة", callback_data="admin_home"))
+        safe_edit(cid, mid, f"✏️ تعديل محتوى ({SEMESTERS[si]})\nاختر المادة:", m); return True, False
+    if data.startswith("editc_sub_"):
+        p = data.split("_"); si, subi = int(p[2]), int(p[3])
+        if si < 0 or si >= len(SEMESTERS) or subi < 0 or subi >= len(get_subjects_by_sem(SEMESTERS[si])):
+            bot.answer_callback_query(c.id, "⚠️ المادة غير موجودة.", show_alert=True); return True, True
+        m = InlineKeyboardMarkup()
+        for i, cat in enumerate(CATEGORIES): m.add(InlineKeyboardButton(cat, callback_data=f"editc_cat_{si}_{subi}_{i}"))
+        m.add(InlineKeyboardButton("🔙 للمواد", callback_data=f"editc_sem_{si}"), InlineKeyboardButton("🔙 الإدارة", callback_data="admin_home"))
+        safe_edit(cid, mid, "✏️ اختر القسم:", m); return True, False
+    if data.startswith("editc_cat_"):
+        p = data.split("_"); si, subi, ci = int(p[2]), int(p[3]), int(p[4])
+        if si < 0 or si >= len(SEMESTERS) or ci < 0 or ci >= len(CATEGORIES):
+            bot.answer_callback_query(c.id, "⚠️ غير موجود.", show_alert=True); return True, True
+        sem = SEMESTERS[si]; subs = get_subjects_by_sem(sem)
+        if subi < 0 or subi >= len(subs):
+            bot.answer_callback_query(c.id, "⚠️ المادة غير موجودة.", show_alert=True); return True, True
+        sub, cat = subs[subi], CATEGORIES[ci]
+        rows = q_all("SELECT MIN(id) AS min_id, title, COUNT(*) AS cnt FROM content WHERE semester = ? AND subject = ? AND category = ? GROUP BY title ORDER BY min_id DESC LIMIT 40", (sem, sub, cat))
+        m = InlineKeyboardMarkup()
+        for r in rows:
+            m.add(InlineKeyboardButton(f"✏️ {r['title']} ({r['cnt']} ملف)"[:55], callback_data=f"edititem_{r['min_id']}_{si}_{subi}_{ci}"))
+        m.add(InlineKeyboardButton("🔙 للأقسام", callback_data=f"editc_sub_{si}_{subi}"), InlineKeyboardButton("🔙 الإدارة", callback_data="admin_home"))
+        safe_edit(cid, mid, "✏️ اختر المحاضرة المراد تعديلها:" if rows else "⏳ لا توجد محتويات هنا.", m); return True, False
+    if data.startswith("edititem_"):
+        p = data.split("_")
+        if not _show_edit_item_card(cid, mid, int(p[1]), int(p[2]), int(p[3]), int(p[4])):
+            bot.answer_callback_query(c.id, "⚠️ لم يعد هذا المحتوى موجوداً.", show_alert=True); return True, True
+        return True, False
+# --- الجزء 27 ---
+    if data.startswith("edcfld_"):
+        p = data.split("_"); fld, iid = p[1], int(p[2])
+        ref = q_one("SELECT * FROM content WHERE id = ?", (iid,))
+        if not ref: bot.answer_callback_query(c.id, "⚠️ لم يعد هذا المحتوى موجوداً.", show_alert=True); return True, True
+        field_info = {
+            "title": ("العنوان الجديد", ref["title"]),
+            "doc": ("اسم الدكتور الجديد", ref["doctor"]),
+            "notes": ("الملاحظات الجديدة (أو: لا يوجد)", ref["notes"] or "لا يوجد"),
+        }
+        if fld not in field_info: return True, False
+        lbl, cur_val = field_info[fld]
+        user_data[cid] = {
+            "edit_ctx": {
+                "semester": ref["semester"], "subject": ref["subject"],
+                "category": ref["category"], "title": ref["title"],
+            },
+            "edit_field": fld,
+        }
+        user_states[cid] = "admin_edit_content_field"
+        bot.send_message(cid, f"✏️ القيمة الحالية:\n{cur_val}\n\nأرسل {lbl}:", reply_markup=CANCEL_KB); return True, False
+    if data.startswith("edcadd_"):
+        p = data.split("_"); iid = int(p[1])
+        ref = q_one("SELECT * FROM content WHERE id = ?", (iid,))
+        if not ref: bot.answer_callback_query(c.id, "⚠️ لم يعد هذا المحتوى موجوداً.", show_alert=True); return True, True
+        user_data[cid] = {
+            "semester": ref["semester"], "subject": ref["subject"], "category": ref["category"],
+            "doctor": ref["doctor"], "title": ref["title"], "notes": ref["notes"] or "لا يوجد",
+            "files": [],
+        }
+        user_states[cid] = "admin_add_files"
+        bot.send_message(cid, f"📦 إلحاق ملفات جديدة لمحاضرة: {ref['title']}\nأرسل ملفاً واحداً أو عدة ملفات متتالية، ثم اضغط ({DONE_UPLOAD_BTN}):", reply_markup=BULK_KB); return True, False
+    if data.startswith("edcdelall_"):
+        p = data.split("_"); iid, si, subi, ci = int(p[1]), int(p[2]), int(p[3]), int(p[4])
+        ref = q_one("SELECT semester, subject, category, title FROM content WHERE id = ?", (iid,))
+        if not ref: bot.answer_callback_query(c.id, "⚠️ لم يعد هذا المحتوى موجوداً.", show_alert=True); return True, True
+        cnt_row = q_one("SELECT COUNT(*) AS c FROM content WHERE semester = ? AND subject = ? AND category = ? AND title = ?", (ref["semester"], ref["subject"], ref["category"], ref["title"]))
+        cnt = cnt_row["c"] if cnt_row else 1
+        mk = InlineKeyboardMarkup().add(
+            InlineKeyboardButton("✅ نعم، احذف الكل", callback_data=f"edcdelok_{iid}_{si}_{subi}_{ci}"),
+            InlineKeyboardButton("❌ إلغاء", callback_data=f"edititem_{iid}_{si}_{subi}_{ci}"),
+        )
+        safe_edit(cid, mid, f"⚠️ متأكد من حذف المحاضرة كاملة؟\n📖 {ref['title']}\n📦 عدد الملفات: {cnt}", mk); return True, False
+# --- الجزء 28 ---
+    if data.startswith("edcdelok_"):
+        p = data.split("_"); iid, si, subi, ci = int(p[1]), int(p[2]), int(p[3]), int(p[4])
+        ref = q_one("SELECT semester, subject, category, title FROM content WHERE id = ?", (iid,))
+        if not ref: bot.answer_callback_query(c.id, "⚠️ تم الحذف مسبقاً.", show_alert=True); return True, True
+        q_exec("DELETE FROM favorites WHERE content_id IN (SELECT id FROM content WHERE semester = ? AND subject = ? AND category = ? AND title = ?)", (ref["semester"], ref["subject"], ref["category"], ref["title"]))
+        q_exec("DELETE FROM content WHERE semester = ? AND subject = ? AND category = ? AND title = ?", (ref["semester"], ref["subject"], ref["category"], ref["title"]))
+        bot.answer_callback_query(c.id, "✅ تم حذف المحاضرة بكل ملفاتها!", show_alert=True)
+        safe_edit(cid, mid, f"✅ تم حذف محاضرة ({ref['title']}) بالكامل.", InlineKeyboardMarkup().add(InlineKeyboardButton("🔙 للقائمة", callback_data=f"editc_cat_{si}_{subi}_{ci}"), InlineKeyboardButton("🔙 الإدارة", callback_data="admin_home")))
+        return True, True
     if data.startswith("notify_new_"):
         iid = int(data.split("_")[2]); ref = q_one("SELECT subject, category, title FROM content WHERE id = ?", (iid,))
         if not ref: bot.answer_callback_query(c.id, "⚠️ المحتوى غير موجود.", show_alert=True); return True, True
@@ -954,6 +1107,7 @@ def handle_admin_cb_1(c):
         for i, s in enumerate(subs): m.add(InlineKeyboardButton(f"✏️ {s}", callback_data=f"doeditsub_{si}_{i}"))
         m.add(InlineKeyboardButton("🔙 للفصول", callback_data="adm_back_editsub"), InlineKeyboardButton("🔙 الإدارة", callback_data="admin_home"))
         safe_edit(cid, mid, "✏️ اختر المادة المراد تعديلها:", m); return True, False
+# --- الجزء 29 ---
     if data.startswith("doeditsub_"):
         p = data.split("_"); si, subi = int(p[1]), int(p[2])
         if si < 0 or si >= len(SEMESTERS): bot.answer_callback_query(c.id, "⚠️ غير موجود.", show_alert=True); return True, True
@@ -998,6 +1152,7 @@ def handle_admin_cb_1(c):
         for i, cat in enumerate(CATEGORIES): m.add(InlineKeyboardButton(cat, callback_data=f"delc_cat_{si}_{subi}_{i}"))
         m.add(InlineKeyboardButton("🔙 للمواد", callback_data=f"delc_sem_{si}"), InlineKeyboardButton("🔙 الإدارة", callback_data="admin_home"))
         safe_edit(cid, mid, "🗑️ اختر القسم:", m); return True, False
+# --- الجزء 30 ---
     if data.startswith("delc_cat_"):
         p = data.split("_"); si, subi, ci = int(p[2]), int(p[3]), int(p[4])
         if si < 0 or si >= len(SEMESTERS) or ci < 0 or ci >= len(CATEGORIES):
@@ -1019,7 +1174,7 @@ def handle_admin_cb_1(c):
         safe_edit(cid, mid, "✅ تم حذف المحتوى.", InlineKeyboardMarkup().add(InlineKeyboardButton("🔙 للقائمة", callback_data=f"delc_cat_{p[2]}_{p[3]}_{p[4]}"), InlineKeyboardButton("🔙 الإدارة", callback_data="admin_home")))
         return True, True
     return False, False
-# --- الجزء 13 ---
+# --- الجزء 31 ---
 def handle_admin_cb_2(c):
     cid, uid, mid, data = c.message.chat.id, c.from_user.id, c.message.message_id, c.data
     if data == "adm_stats": show_admin_stats(cid, edit_msg_id=mid); return True, False
@@ -1057,6 +1212,7 @@ def handle_admin_cb_2(c):
         bot.answer_callback_query(c.id, f"✅ تم حذف التذكير #{rid}.", show_alert=True)
         show_reminders_report_list(cid, mid)
         return True, True
+# --- الجزء 32 ---
     if data == "adm_add_exam":
         user_states[cid] = "admin_exam_subj"; user_data[cid] = {}
         bot.send_message(cid, "📚 اكتب اسم المادة الخاصة بالاختبار أو التكليف:", reply_markup=CANCEL_KB); return True, False
@@ -1106,6 +1262,7 @@ def handle_admin_cb_2(c):
         try: bot.send_message(r["user_id"], f"ℹ️ نعتذر، لم يتم قبول المساهمة ({r['title']}) حالياً.")
         except Exception: pass
         bot.answer_callback_query(c.id, "❌ تم الرفض.", show_alert=True); return True, True
+# --- الجزء 33 ---
     if data.startswith("replyq_"):
         qid = int(data.split("_")[1]); user_states[cid] = f"replying_q_{qid}"
         bot.send_message(cid, f"💬 اكتب إجابتك للسؤال #{qid}:", reply_markup=CANCEL_KB); return True, False
@@ -1146,7 +1303,7 @@ def handle_admin_cb_2(c):
         q_exec("DELETE FROM admins WHERE user_id = ?", (tid,))
         bot.answer_callback_query(c.id, "✅ تمت الإزالة.", show_alert=True); show_system_settings(cid, uid, edit_msg_id=mid); return True, True
     return False, False
-
+# --- الجزء 34 ---
 def handle_callback(c):
     if not c.message or not c.from_user: return
     register_user(c.from_user)
@@ -1167,8 +1324,6 @@ def handle_callback(c):
         if not answered:
             try: bot.answer_callback_query(c.id)
             except Exception: pass
-# --- الجزء 14 (الأخير) ---
-from concurrent.futures import ThreadPoolExecutor
 
 def start_cmd(m):
     if not m.from_user: return
@@ -1193,7 +1348,7 @@ def handle_admin_menu_btn(m, txt):
     if txt == "📢 التذكيرات والأسئلة": return show_admin_comm_menu(cid)
     if txt == "📊 الإحصائيات والنشاط": return show_admin_stats(cid)
     if txt == "⚙️ إعدادات النظام": return show_system_settings(cid, uid)
-
+# --- الجزء 35 ---
 def handle_home_menu_btn(m, txt):
     cid, uid = m.chat.id, m.from_user.id
     user_states.pop(cid, None); user_data.pop(cid, None)
@@ -1212,7 +1367,7 @@ def handle_home_menu_btn(m, txt):
         return bot.send_message(cid, "\n".join(["🔔 آخر التذكيرات:\n"] + [f"📌 {r['reminder']}\n🕒 {r['date_str']}\n━━━━━━━━━━━━" for r in rows])[:4000])
     if txt == "👨‍💻 مطور البوت":
         return bot.send_message(cid, "👨‍💻 مطور البوت:\nم/ محمد الظاهر\n\n🎓 جامعة إقليم سبأ — كلية تكنولوجيا المعلومات\n💻 قسم تكنولوجيا المعلومات (IT) — المستوى الأول (موازي)")
-
+# --- الجزء 36 ---
 def handle_states_1(m, st, txt):
     cid, uid = m.chat.id, m.from_user.id
     if st == "search_lib":
@@ -1220,13 +1375,32 @@ def handle_states_1(m, st, txt):
         user_states.pop(cid, None); do_search(cid, m.from_user, txt); return True
     if st == "ask_q":
         if not txt: bot.send_message(cid, "⚠️ اكتب سؤالك كنص.", reply_markup=CANCEL_KB); return True
-        un = f"@{m.from_user.username}" if m.from_user.username else (m.from_user.first_name or str(uid))
-        qid = q_insert("INSERT INTO questions (user_id, username, question) VALUES (?, ?, ?)", (uid, un, txt))
+        fn = " ".join(filter(None, [m.from_user.first_name, m.from_user.last_name])).strip() or "طالب"
+        uname = (m.from_user.username or "").strip()
+        handle = f"@{uname}" if uname else ""
+        qid = q_insert("INSERT INTO questions (user_id, username, question) VALUES (?, ?, ?)", (uid, handle or fn, txt))
         log_activity(m.from_user, "طرح سؤال", f"سؤال #{qid}"); user_states.pop(cid, None)
         bot.send_message(cid, f"✅ تم استلام سؤالك (#{qid}).", reply_markup=kb(HOME_ITEMS))
         if ADMIN_ID:
-            try: bot.send_message(ADMIN_ID, f"📩 سؤال جديد (#{qid}) من {un}:\n\n{txt}", reply_markup=InlineKeyboardMarkup().add(InlineKeyboardButton(f"💬 الرد على #{qid}", callback_data=f"replyq_{qid}")))
-            except Exception: pass
+            un_txt = handle if handle else "لا يوجد يوزر"
+            admin_msg = (
+                f"📩 سؤال جديد (#{qid})\n"
+                f"👤 الاسم: {fn}\n"
+                f"🔗 اليوزر: {un_txt}\n"
+                f"🆔 الآيدي: {uid}\n\n"
+                f"📝 السؤال:\n{txt}"
+            )[:4000]
+            dm_url = f"https://t.me/{uname}" if uname else f"tg://user?id={uid}"
+            mk = InlineKeyboardMarkup().add(InlineKeyboardButton(f"💬 الرد على #{qid}", callback_data=f"replyq_{qid}"))
+            mk_dm = InlineKeyboardMarkup().add(
+                InlineKeyboardButton(f"💬 الرد على #{qid}", callback_data=f"replyq_{qid}"),
+                InlineKeyboardButton("📩 مراسلة خاص", url=dm_url),
+            )
+            try:
+                bot.send_message(ADMIN_ID, admin_msg, reply_markup=mk_dm)
+            except Exception:
+                try: bot.send_message(ADMIN_ID, admin_msg, reply_markup=mk)
+                except Exception: pass
         return True
     if st.startswith("replying_q_") and is_admin(uid):
         if not txt: bot.send_message(cid, "⚠️ أرسل الرد كنص.", reply_markup=CANCEL_KB); return True
@@ -1240,6 +1414,7 @@ def handle_states_1(m, st, txt):
         if not txt: bot.send_message(cid, "⚠️ اكتب العنوان.", reply_markup=CANCEL_KB); return True
         user_data.setdefault(cid, {})["title"] = txt; user_states[cid] = "contrib_file"
         bot.send_message(cid, "📎 أرسل الآن ملف الملخص (PDF، صورة، فيديو، أو نص):", reply_markup=CANCEL_KB); return True
+# --- الجزء 37 ---
     if st == "contrib_file":
         ct, fid, tc = extract_media(m)
         if not ct: bot.send_message(cid, "⚠️ نوع غير مدعوم.", reply_markup=CANCEL_KB); return True
@@ -1252,6 +1427,23 @@ def handle_states_1(m, st, txt):
             try: bot.send_message(ADMIN_ID, f"📥 مساهمة جديدة (#{rid}) من {fn}.\nراجعها من (📂 إدارة المحتوى ➔ 📥 مساهمات الطلاب).")
             except Exception: pass
         return True
+    if st == "admin_edit_content_field" and is_admin(uid):
+        if not txt: bot.send_message(cid, "⚠️ أرسل النص الجديد.", reply_markup=CANCEL_KB); return True
+        d = user_data.get(cid, {}); ctx, fld = d.get("edit_ctx"), d.get("edit_field")
+        if not ctx or fld not in ("title", "doc", "notes"):
+            user_states[cid] = "admin_menu"; user_data.pop(cid, None)
+            bot.send_message(cid, "⚠️ انتهت جلسة التعديل، حاول مرة أخرى.", reply_markup=kb(ADMIN_ITEMS)); return True
+        if fld == "title" and len(txt) > 150:
+            bot.send_message(cid, "⚠️ العنوان طويل جداً (الحد الأقصى 150 حرفاً). أرسل عنواناً أقصر:", reply_markup=CANCEL_KB); return True
+        if fld == "title" and txt != ctx["title"]:
+            exists = q_one("SELECT 1 AS ok FROM content WHERE semester = ? AND subject = ? AND category = ? AND title = ? LIMIT 1", (ctx["semester"], ctx["subject"], ctx["category"], txt))
+            if exists:
+                bot.send_message(cid, "⚠️ يوجد محتوى آخر بنفس العنوان في هذا القسم، اكتب عنواناً مختلفاً لتجنب دمجهما:", reply_markup=CANCEL_KB); return True
+        col = {"title": "title", "doc": "doctor", "notes": "notes"}[fld]
+        lbl = {"title": "العنوان", "doc": "اسم الدكتور", "notes": "الملاحظات"}[fld]
+        q_exec(f"UPDATE content SET {col} = ? WHERE semester = ? AND subject = ? AND category = ? AND title = ?", (txt, ctx["semester"], ctx["subject"], ctx["category"], ctx["title"]))
+        user_states[cid] = "admin_menu"; user_data.pop(cid, None)
+        bot.send_message(cid, f"✅ تم تحديث {lbl} للمحاضرة إلى:\n{txt}", reply_markup=kb(ADMIN_ITEMS)); return True
     if st == "admin_add_doc" and is_admin(uid):
         if not txt: bot.send_message(cid, "⚠️ اكتب اسم الدكتور.", reply_markup=CANCEL_KB); return True
         user_data.setdefault(cid, {})["doctor"] = txt; user_states[cid] = "admin_add_title"
@@ -1264,6 +1456,7 @@ def handle_states_1(m, st, txt):
         if not txt: bot.send_message(cid, "⚠️ اكتب الملاحظات.", reply_markup=CANCEL_KB); return True
         user_data.setdefault(cid, {})["notes"] = txt; user_data[cid]["files"] = []; user_states[cid] = "admin_add_files"
         bot.send_message(cid, "📦 أرسل ملفاً واحداً أو عدة ملفات متتالية، ثم اضغط (✅ حفظ وإنهاء الرفع):", reply_markup=BULK_KB); return True
+# --- الجزء 38 ---
     if st == "admin_add_files" and is_admin(uid):
         d = user_data.get(cid, {})
         if txt == DONE_UPLOAD_BTN:
@@ -1305,6 +1498,7 @@ def handle_states_2(m, st, txt):
         if not ct: bot.send_message(cid, "⚠️ أرسل صورة أو PDF أو نص.", reply_markup=CANCEL_KB); return True
         q_exec("INSERT INTO settings (key, content_type, file_id, text_content) VALUES ('schedule', ?, ?, ?) ON CONFLICT (key) DO UPDATE SET content_type = EXCLUDED.content_type, file_id = EXCLUDED.file_id, text_content = EXCLUDED.text_content", (ct, fid, tc))
         user_states[cid] = "admin_menu"; bot.send_message(cid, "✅ تم تحديث الجدول!", reply_markup=kb(ADMIN_ITEMS)); return True
+# --- الجزء 39 ---
     if st == "admin_send_reminder" and is_admin(uid):
         if not txt: bot.send_message(cid, "⚠️ اكتب نص التذكير.", reply_markup=CANCEL_KB); return True
         rem_id = q_insert("INSERT INTO reminders (reminder, date_str) VALUES (?, ?)", (txt, now_str()))
@@ -1343,9 +1537,10 @@ def handle_states_2(m, st, txt):
         bot.send_message(cid, "📌 اكتب ملاحظات (أو: لا يوجد):", reply_markup=CANCEL_KB); return True
     if st == "admin_exam_notes" and is_admin(uid):
         d = user_data.get(cid, {})
-        q_exec("INSERT INTO exams (title, subject, due_date, notes) VALUES (?, ?, ?, ?)", (d.get("title", ""), d.get("subject", ""), d.get("due_date", ""), txt or "لا يوجد"))
+        q_exec("INSERT INTO exams (title, subject, due_date, notes, reminded_24h) VALUES (?, ?, ?, ?, 0)", (d.get("title", ""), d.get("subject", ""), d.get("due_date", ""), txt or "لا يوجد"))
         user_states[cid] = "admin_menu"; user_data.pop(cid, None)
-        bot.send_message(cid, "✅ تم إضافة الموعد بنجاح!", reply_markup=kb(ADMIN_ITEMS)); return True
+        bot.send_message(cid, "✅ تم إضافة الموعد بنجاح!\n⏱️ سيُرسل تنبيه تلقائي للطلاب قبل الموعد بـ 24 ساعة.", reply_markup=kb(ADMIN_ITEMS)); return True
+# --- الجزء 40 ---
     if st in ("admin_ban_id", "admin_unban_id", "admin_add_admin_id") and is_owner(uid):
         try:
             tid = int(txt)
@@ -1392,27 +1587,22 @@ if bot:
     bot.register_message_handler(handle_admin_access, func=lambda m: bool(m.text and m.text.strip().lower() in ["admin", "ادمن", "أدمن", "⚙️ لوحة الإدارة"]))
     bot.register_callback_query_handler(handle_callback, func=lambda c: True)
     bot.register_message_handler(handle_all_msgs, func=lambda m: True, content_types=["text", "document", "video", "photo", "audio", "voice"])
-
+# --- الجزء 41 ---
 _update_executor = ThreadPoolExecutor(max_workers=4)
 
 if bot:
-    logger.info(
-        f"Handlers registered: msg={len(bot.message_handlers)}, cb={len(bot.callback_query_handlers)}"
-    )
+    logger.info(f"Handlers registered: msg={len(bot.message_handlers)}, cb={len(bot.callback_query_handlers)}")
 
 def _process_update_safe(update):
     try:
         if update.message:
-            u_type = f"msg:{update.message.content_type}"
-            chat_id = update.message.chat.id
-            preview = (update.message.text or "")[:30]
+            u_type, chat_id = f"msg:{update.message.content_type}", update.message.chat.id
         elif update.callback_query:
             u_type = "callback"
             chat_id = update.callback_query.message.chat.id if update.callback_query.message else None
-            preview = (update.callback_query.data or "")[:30]
         else:
-            u_type, chat_id, preview = "other", None, ""
-        logger.info(f"Processing update {update.update_id} | {u_type} | chat={chat_id} | text={preview!r}")
+            u_type, chat_id = "other", None
+        logger.info(f"Processing update {update.update_id} | {u_type} | chat={chat_id}")
         bot.process_new_updates([update])
         logger.info(f"Done update {update.update_id}")
     except Exception:
@@ -1420,41 +1610,84 @@ def _process_update_safe(update):
 
 @app.route(f"/webhook/{WEBHOOK_PATH}", methods=["POST"])
 def telegram_webhook():
-    if not bot:
-        abort(503)
+    if not bot: abort(503)
     sent_secret = request.headers.get("X-Telegram-Bot-Api-Secret-Token", "")
-    if not hmac.compare_digest(sent_secret.encode("utf-8"), WEBHOOK_SECRET.encode("utf-8")):
-        abort(403)
-    if not request.is_json:
-        abort(415)
+    if not hmac.compare_digest(sent_secret.encode("utf-8"), WEBHOOK_SECRET.encode("utf-8")): abort(403)
+    if not request.is_json: abort(415)
     raw_body = request.get_data(as_text=True)
-    if not raw_body:
-        abort(400)
+    if not raw_body: abort(400)
     try:
         update = telebot.types.Update.de_json(raw_body)
-        if update:
-            _update_executor.submit(_process_update_safe, update)
-        else:
-            logger.warning("Update.de_json returned None")
+        if update: _update_executor.submit(_process_update_safe, update)
+        else: logger.warning("Update.de_json returned None")
     except Exception:
         logger.exception("Webhook parse error")
     return "OK", 200
 
+def _parse_due_dt(due_str):
+    for fmt in ("%Y-%m-%d %H:%M", "%Y-%m-%d"):
+        try: return datetime.strptime((due_str or "").strip(), fmt)
+        except ValueError: continue
+    return None
+# --- الجزء 42 ---
+def _check_and_send_exam_reminders():
+    rows = q_all("SELECT id, title, subject, due_date, notes FROM exams WHERE COALESCE(reminded_24h, 0) = 0")
+    now = now_dt()
+    for ex in rows:
+        due_dt = _parse_due_dt(ex["due_date"])
+        if not due_dt: continue
+        rem_sec = (due_dt - now).total_seconds()
+        if not (0 < rem_sec <= 86400): continue
+        ex_id = ex["id"]
+        def _claim(conn):
+            cur = conn.cursor()
+            cur.execute(_sql("UPDATE exams SET reminded_24h = 1 WHERE id = ? AND COALESCE(reminded_24h, 0) = 0"), (ex_id,))
+            return cur.rowcount > 0
+        if not _run_db(_claim): continue
+        left_txt = f"متبقي حوالي {max(1, int(rem_sec // 60))} دقيقة" if rem_sec < 3600 else f"متبقي حوالي {int(rem_sec // 3600)} ساعة"
+        alert_txt = (
+            f"⏰ تنبيه تلقائي (خلال أقل من 24 ساعة!)\n\n"
+            f"📌 {ex['title']}\n📚 المادة: {ex['subject']}\n📅 الموعد: {ex['due_date']} ({left_txt})"
+        )
+        if ex["notes"] and ex["notes"].strip() not in ["لا يوجد", "-", ""]:
+            alert_txt += f"\n📝 ملاحظات: {ex['notes']}"
+        try:
+            rem_id = q_insert("INSERT INTO reminders (reminder, date_str) VALUES (?, ?)", (alert_txt, now_str()))
+            users = q_all("SELECT user_id FROM users WHERE is_banned = 0")
+        except Exception as e:
+            logger.error(f"Prepare exam reminder #{ex_id} failed: {e}")
+            try: q_exec("UPDATE exams SET reminded_24h = 0 WHERE id = ?", (ex_id,))
+            except Exception: pass
+            continue
+        rkb = InlineKeyboardMarkup().add(InlineKeyboardButton("✅ تم الاطلاع", callback_data=f"readrem_{rem_id}"))
+        ok, fail = 0, 0
+        for u in users:
+            try:
+                bot.send_message(u["user_id"], alert_txt[:4000], reply_markup=rkb); ok += 1
+            except Exception: fail += 1
+            time.sleep(0.05)
+        logger.info(f"Auto 24h exam reminder sent for exam #{ex_id}: ok={ok}, fail={fail}")
+        if ADMIN_ID:
+            try: bot.send_message(ADMIN_ID, f"⏱️ تم إرسال التنبيه التلقائي (24 ساعة) لـ:\n📌 {ex['title']} ({ex['subject']})\n📨 وصل إلى ({ok}) | ❌ تعذر ({fail})")
+            except Exception: pass
+# --- الجزء 43 (الأخير) ---
+def _exam_reminder_loop():
+    if not bot: return
+    time.sleep(15)
+    while True:
+        try: _check_and_send_exam_reminders()
+        except Exception as e: logger.error(f"Exam reminder loop error: {e}")
+        time.sleep(300)
+
 def setup_webhook():
-    if not bot:
-        logger.error("TELEGRAM_BOT_TOKEN غير مضبوط!")
-        return
-    if not FULL_WEBHOOK_URL:
-        logger.error("لم يتم العثور على RENDER_EXTERNAL_URL أو WEBHOOK_URL لضبط الويب هوك.")
-        return
+    if not bot: logger.error("TELEGRAM_BOT_TOKEN غير مضبوط!"); return
+    if not FULL_WEBHOOK_URL: logger.error("لم يتم العثور على RENDER_EXTERNAL_URL أو WEBHOOK_URL لضبط الويب هوك."); return
     time.sleep(2)
     for attempt in range(1, 4):
         try:
             bot.set_webhook(
-                url=FULL_WEBHOOK_URL,
-                secret_token=WEBHOOK_SECRET,
-                max_connections=20,
-                allowed_updates=["message", "callback_query"],
+                url=FULL_WEBHOOK_URL, secret_token=WEBHOOK_SECRET,
+                max_connections=20, allowed_updates=["message", "callback_query"],
                 drop_pending_updates=False,
             )
             logger.info(f"Webhook set successfully on: {WEBHOOK_BASE_URL}/webhook/***")
@@ -1467,6 +1700,7 @@ _webhook_started = False
 if not _webhook_started and bot:
     _webhook_started = True
     threading.Thread(target=setup_webhook, daemon=True).start()
+    threading.Thread(target=_exam_reminder_loop, daemon=True).start()
 
 if __name__ == "__main__":
     app.run(host="0.0.0.0", port=int(os.environ.get("PORT", 10000)))
