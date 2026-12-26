@@ -1135,6 +1135,8 @@ def handle_callback(c):
             try: bot.answer_callback_query(c.id)
             except Exception: pass
 # --- الجزء 14 (الأخير) ---
+from concurrent.futures import ThreadPoolExecutor
+
 def start_cmd(m):
     if not m.from_user: return
     register_user(m.from_user)
@@ -1358,6 +1360,31 @@ if bot:
     bot.register_callback_query_handler(handle_callback, func=lambda c: True)
     bot.register_message_handler(handle_all_msgs, func=lambda m: True, content_types=["text", "document", "video", "photo", "audio", "voice"])
 
+_update_executor = ThreadPoolExecutor(max_workers=4)
+
+if bot:
+    logger.info(
+        f"Handlers registered: msg={len(bot.message_handlers)}, cb={len(bot.callback_query_handlers)}"
+    )
+
+def _process_update_safe(update):
+    try:
+        if update.message:
+            u_type = f"msg:{update.message.content_type}"
+            chat_id = update.message.chat.id
+            preview = (update.message.text or "")[:30]
+        elif update.callback_query:
+            u_type = "callback"
+            chat_id = update.callback_query.message.chat.id if update.callback_query.message else None
+            preview = (update.callback_query.data or "")[:30]
+        else:
+            u_type, chat_id, preview = "other", None, ""
+        logger.info(f"Processing update {update.update_id} | {u_type} | chat={chat_id} | text={preview!r}")
+        bot.process_new_updates([update])
+        logger.info(f"Done update {update.update_id}")
+    except Exception:
+        logger.exception(f"Update {getattr(update, 'update_id', '?')} failed!")
+
 @app.route(f"/webhook/{WEBHOOK_PATH}", methods=["POST"])
 def telegram_webhook():
     if not bot:
@@ -1373,9 +1400,11 @@ def telegram_webhook():
     try:
         update = telebot.types.Update.de_json(raw_body)
         if update:
-            bot.process_new_updates([update])
-    except Exception as e:
-        logger.error(f"Webhook update error: {e}")
+            _update_executor.submit(_process_update_safe, update)
+        else:
+            logger.warning("Update.de_json returned None")
+    except Exception:
+        logger.exception("Webhook parse error")
     return "OK", 200
 
 def setup_webhook():
