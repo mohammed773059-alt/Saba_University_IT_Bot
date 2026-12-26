@@ -609,6 +609,7 @@ def show_admin_comm_menu(cid, edit_msg_id=None):
     q_wait = q_one("SELECT COUNT(*) AS c FROM questions WHERE status != 'تم الرد'")["c"]
     m = InlineKeyboardMarkup()
     m.add(InlineKeyboardButton("🔔 إرسال تذكير للطلاب", callback_data="adm_send_rem"))
+    m.add(InlineKeyboardButton("🗑️ إدارة وحذف التذكيرات", callback_data="adm_rem_list"))
     m.add(InlineKeyboardButton(f"💬 أسئلة الطلاب (بانتظار الرد: {q_wait})", callback_data="adm_questions"))
     m.add(InlineKeyboardButton("🔙 لوحة الإدارة", callback_data="admin_home"))
     txt = "📢 التذكيرات وأسئلة الطلاب — اختر:"
@@ -696,11 +697,17 @@ def export_users_csv(cid):
     bot.send_document(cid, bio, caption=f"📥 قائمة المشتركين ({len(rows)} طالب) — تفتح في Excel.")
 # --- الجزء 10 ---
 def show_reminders_report_list(cid, mid):
-    rows = q_all("SELECT id, reminder FROM reminders ORDER BY id DESC LIMIT 10")
+    rows = q_all("SELECT id, reminder FROM reminders ORDER BY id DESC LIMIT 20")
     m = InlineKeyboardMarkup()
-    txt = "🔔 لا توجد تذكيرات مرسلة بعد." if not rows else "👁️ اختر التذكير لمعرفة من ضغط (✅ تم الاطلاع):"
-    for r in rows: m.add(InlineKeyboardButton(f"🔔 #{r['id']} - {r['reminder'][:28]}", callback_data=f"remreads_{r['id']}"))
-    m.add(InlineKeyboardButton("🔙 للإحصائيات", callback_data="adm_stats"), InlineKeyboardButton("🔙 الإدارة", callback_data="admin_home"))
+    txt = "🔔 لا توجد تذكيرات مرسلة بعد." if not rows else "🔔 اختر التذكير لعرض القراء أو اضغط (🗑️ حذف):"
+    for r in rows:
+        m.add(
+            InlineKeyboardButton(f"👁️ #{r['id']} - {r['reminder'][:20]}", callback_data=f"remreads_{r['id']}"),
+            InlineKeyboardButton("🗑️ حذف", callback_data=f"delrem_{r['id']}"),
+        )
+    if rows:
+        m.add(InlineKeyboardButton("🧹 حذف جميع التذكيرات", callback_data="delrem_all_ask"))
+    m.add(InlineKeyboardButton("🔙 للتذكيرات والأسئلة", callback_data="adm_menu_comm"), InlineKeyboardButton("🔙 الإدارة", callback_data="admin_home"))
     safe_edit(cid, mid, txt, m)
 
 def show_reminder_readers(cid, mid, rem_id):
@@ -710,7 +717,7 @@ def show_reminder_readers(cid, mid, rem_id):
     lines = [f"🔔 التذكير #{rem_id} ({rem['date_str']}):\n{rem['reminder'][:120]}\n", f"👁️ عدد القراء: {len(readers)}\n"]
     lines += [f"{i}. {r['full_name']}{' (' + r['username'] + ')' if r['username'] else ''} — {r['read_at']}" for i, r in enumerate(readers[:30], 1)]
     m = InlineKeyboardMarkup()
-    m.add(InlineKeyboardButton("🔄 تحديث", callback_data=f"remreads_{rem_id}"))
+    m.add(InlineKeyboardButton("🔄 تحديث", callback_data=f"remreads_{rem_id}"), InlineKeyboardButton("🗑️ حذف هذا التذكير", callback_data=f"delrem_{rem_id}"))
     m.add(InlineKeyboardButton("🔙 للتذكيرات", callback_data="adm_rem_list"), InlineKeyboardButton("🔙 الإدارة", callback_data="admin_home"))
     safe_edit(cid, mid, "\n".join(lines)[:4000], m)
     return True
@@ -1023,7 +1030,32 @@ def handle_admin_cb_2(c):
     if data == "adm_top_cnt": show_top_content(cid, mid); return True, False
     if data == "adm_export_csv": bot.answer_callback_query(c.id, "⏳ جارٍ تجهيز الملف..."); export_users_csv(cid); return True, True
     if data == "adm_rem_list": show_reminders_report_list(cid, mid); return True, False
-    if data.startswith("remreads_"): show_reminder_readers(cid, mid, int(data.split("_")[1])); return True, False
+    if data.startswith("remreads_"):
+        if not show_reminder_readers(cid, mid, int(data.split("_")[1])):
+            bot.answer_callback_query(c.id, "⚠️ التذكير غير موجود.", show_alert=True); return True, True
+        return True, False
+    if data == "delrem_all_ask":
+        if not is_owner(uid): bot.answer_callback_query(c.id, "⚠️ حذف الكل لمالك البوت فقط.", show_alert=True); return True, True
+        mk = InlineKeyboardMarkup().add(
+            InlineKeyboardButton("✅ نعم، احذف الكل", callback_data="delrem_all_yes"),
+            InlineKeyboardButton("❌ إلغاء", callback_data="adm_rem_list"),
+        )
+        safe_edit(cid, mid, "⚠️ متأكد من حذف جميع التذكيرات وسجل قراءتها من البوت؟", mk)
+        return True, False
+    if data == "delrem_all_yes":
+        if not is_owner(uid): bot.answer_callback_query(c.id, "⚠️ حذف الكل لمالك البوت فقط.", show_alert=True); return True, True
+        q_exec("DELETE FROM reminder_reads")
+        q_exec("DELETE FROM reminders")
+        bot.answer_callback_query(c.id, "✅ تم حذف جميع التذكيرات.", show_alert=True)
+        show_reminders_report_list(cid, mid)
+        return True, True
+    if data.startswith("delrem_"):
+        rid = int(data.split("_")[1])
+        q_exec("DELETE FROM reminder_reads WHERE reminder_id = ?", (rid,))
+        q_exec("DELETE FROM reminders WHERE id = ?", (rid,))
+        bot.answer_callback_query(c.id, f"✅ تم حذف التذكير #{rid}.", show_alert=True)
+        show_reminders_report_list(cid, mid)
+        return True, True
     if data == "adm_add_exam":
         user_states[cid] = "admin_exam_subj"; user_data[cid] = {}
         bot.send_message(cid, "📚 اكتب اسم المادة الخاصة بالاختبار أو التكليف:", reply_markup=CANCEL_KB); return True, False
